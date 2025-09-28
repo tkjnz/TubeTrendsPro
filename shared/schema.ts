@@ -29,7 +29,7 @@ export const youtubeVideos = pgTable("youtube_videos", {
   viewCount: integer("view_count").notNull().default(0),
   likeCount: integer("like_count").notNull().default(0),
   commentCount: integer("comment_count").notNull().default(0),
-  engagementRate: decimal("engagement_rate", { precision: 5, scale: 2 }),
+  engagementRate: decimal("engagement_rate", { precision: 5, scale: 2 }).$type<number>(),
   hashtags: text("hashtags").array(),
   categories: text("categories").array(),
   thumbnailUrl: text("thumbnail_url"),

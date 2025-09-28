@@ -1,5 +1,7 @@
 import { type User, type InsertUser, type YoutubeVideo, type InsertVideo, type VideoAnalytics, type InsertAnalytics } from "@shared/schema";
-import { randomUUID } from "crypto";
+import { users, youtubeVideos, videoAnalytics } from "@shared/schema";
+import { db } from "./db";
+import { eq, desc, and } from "drizzle-orm";
 
 export interface IStorage {
   // User operations
@@ -25,147 +27,129 @@ export interface IStorage {
   getAnalyticsByVideo(videoId: string): Promise<VideoAnalytics[]>;
 }
 
-export class MemStorage implements IStorage {
-  private users: Map<string, User>;
-  private videos: Map<string, YoutubeVideo>;
-  private analytics: Map<string, VideoAnalytics>;
-
-  constructor() {
-    this.users = new Map();
-    this.videos = new Map();
-    this.analytics = new Map();
-  }
-
+export class PostgreSQLStorage implements IStorage {
   async getUser(id: string): Promise<User | undefined> {
-    return this.users.get(id);
+    const result = await db.select().from(users).where(eq(users.id, id)).limit(1);
+    return result[0];
   }
 
   async getUserByEmail(email: string): Promise<User | undefined> {
-    return Array.from(this.users.values()).find(user => user.email === email);
+    const result = await db.select().from(users).where(eq(users.email, email)).limit(1);
+    return result[0];
   }
 
   async getUserByUsername(username: string): Promise<User | undefined> {
-    return Array.from(this.users.values()).find(user => user.username === username);
+    const result = await db.select().from(users).where(eq(users.username, username)).limit(1);
+    return result[0];
   }
 
   async createUser(insertUser: InsertUser): Promise<User> {
-    const id = randomUUID();
-    const user: User = {
-      ...insertUser,
-      id,
-      stripeCustomerId: null,
-      stripeSubscriptionId: null,
-      subscriptionTier: "free",
-      subscriptionStatus: "active",
-      usageCount: 0,
-      monthlyLimit: 100,
-      createdAt: new Date(),
-    };
-    this.users.set(id, user);
-    return user;
+    const result = await db.insert(users).values(insertUser).returning();
+    return result[0];
   }
 
   async updateUserStripeInfo(userId: string, customerId: string, subscriptionId: string): Promise<User> {
-    const user = this.users.get(userId);
-    if (!user) throw new Error("User not found");
+    const result = await db.update(users)
+      .set({ 
+        stripeCustomerId: customerId, 
+        stripeSubscriptionId: subscriptionId 
+      })
+      .where(eq(users.id, userId))
+      .returning();
     
-    const updatedUser = {
-      ...user,
-      stripeCustomerId: customerId,
-      stripeSubscriptionId: subscriptionId,
-    };
-    this.users.set(userId, updatedUser);
-    return updatedUser;
+    if (result.length === 0) throw new Error("User not found");
+    return result[0];
   }
 
   async updateUserSubscription(userId: string, tier: string, status: string): Promise<User> {
-    const user = this.users.get(userId);
-    if (!user) throw new Error("User not found");
-    
     const monthlyLimits = { free: 100, pro: 1000, enterprise: -1 };
-    const updatedUser = {
-      ...user,
-      subscriptionTier: tier,
-      subscriptionStatus: status,
-      monthlyLimit: monthlyLimits[tier as keyof typeof monthlyLimits] || 100,
-    };
-    this.users.set(userId, updatedUser);
-    return updatedUser;
+    const result = await db.update(users)
+      .set({
+        subscriptionTier: tier,
+        subscriptionStatus: status,
+        monthlyLimit: monthlyLimits[tier as keyof typeof monthlyLimits] || 100,
+      })
+      .where(eq(users.id, userId))
+      .returning();
+    
+    if (result.length === 0) throw new Error("User not found");
+    return result[0];
   }
 
   async updateUserUsage(userId: string, count: number): Promise<User> {
-    const user = this.users.get(userId);
-    if (!user) throw new Error("User not found");
+    const result = await db.update(users)
+      .set({ usageCount: count })
+      .where(eq(users.id, userId))
+      .returning();
     
-    const updatedUser = { ...user, usageCount: count };
-    this.users.set(userId, updatedUser);
-    return updatedUser;
+    if (result.length === 0) throw new Error("User not found");
+    return result[0];
   }
 
   async getVideo(id: string): Promise<YoutubeVideo | undefined> {
-    return this.videos.get(id);
+    const result = await db.select().from(youtubeVideos).where(eq(youtubeVideos.id, id)).limit(1);
+    return result[0];
   }
 
   async getVideoByVideoId(videoId: string): Promise<YoutubeVideo | undefined> {
-    return Array.from(this.videos.values()).find(video => video.videoId === videoId);
+    const result = await db.select().from(youtubeVideos).where(eq(youtubeVideos.videoId, videoId)).limit(1);
+    return result[0];
   }
 
   async createVideo(insertVideo: InsertVideo): Promise<YoutubeVideo> {
-    const id = randomUUID();
-    const video: YoutubeVideo = {
+    const result = await db.insert(youtubeVideos).values({
       ...insertVideo,
-      id,
-      createdAt: new Date(),
-      updatedAt: new Date(),
-    };
-    this.videos.set(id, video);
-    return video;
+      duration: insertVideo.duration || null,
+      engagementRate: insertVideo.engagementRate || null,
+    }).returning();
+    return result[0];
   }
 
   async updateVideo(id: string, updates: Partial<YoutubeVideo>): Promise<YoutubeVideo> {
-    const video = this.videos.get(id);
-    if (!video) throw new Error("Video not found");
+    const result = await db.update(youtubeVideos)
+      .set({ ...updates, updatedAt: new Date() })
+      .where(eq(youtubeVideos.id, id))
+      .returning();
     
-    const updatedVideo = { ...video, ...updates, updatedAt: new Date() };
-    this.videos.set(id, updatedVideo);
-    return updatedVideo;
+    if (result.length === 0) throw new Error("Video not found");
+    return result[0];
   }
 
   async getTrendingVideos(limit = 50): Promise<YoutubeVideo[]> {
-    return Array.from(this.videos.values())
-      .sort((a, b) => b.viralScore - a.viralScore)
-      .slice(0, limit);
+    return await db.select().from(youtubeVideos)
+      .orderBy(desc(youtubeVideos.viralScore))
+      .limit(limit);
   }
 
   async getRecentAnalyzedVideos(limit = 20): Promise<YoutubeVideo[]> {
-    return Array.from(this.videos.values())
-      .filter(video => video.isAnalyzed)
-      .sort((a, b) => new Date(b.updatedAt!).getTime() - new Date(a.updatedAt!).getTime())
-      .slice(0, limit);
+    return await db.select().from(youtubeVideos)
+      .where(eq(youtubeVideos.isAnalyzed, true))
+      .orderBy(desc(youtubeVideos.updatedAt))
+      .limit(limit);
   }
 
   async createAnalytics(insertAnalytics: InsertAnalytics): Promise<VideoAnalytics> {
-    const id = randomUUID();
-    const analytics: VideoAnalytics = {
+    const result = await db.insert(videoAnalytics).values({
       ...insertAnalytics,
-      id,
-      createdAt: new Date(),
-    };
-    this.analytics.set(id, analytics);
-    return analytics;
+      patterns: insertAnalytics.patterns || null,
+      insights: insertAnalytics.insights || null,
+      competitorData: insertAnalytics.competitorData || null,
+      hashtagPerformance: insertAnalytics.hashtagPerformance || null,
+    }).returning();
+    return result[0];
   }
 
   async getAnalyticsByUser(userId: string, limit = 50): Promise<VideoAnalytics[]> {
-    return Array.from(this.analytics.values())
-      .filter(analytics => analytics.userId === userId)
-      .sort((a, b) => new Date(b.createdAt!).getTime() - new Date(a.createdAt!).getTime())
-      .slice(0, limit);
+    return await db.select().from(videoAnalytics)
+      .where(eq(videoAnalytics.userId, userId))
+      .orderBy(desc(videoAnalytics.createdAt))
+      .limit(limit);
   }
 
   async getAnalyticsByVideo(videoId: string): Promise<VideoAnalytics[]> {
-    return Array.from(this.analytics.values())
-      .filter(analytics => analytics.videoId === videoId);
+    return await db.select().from(videoAnalytics)
+      .where(eq(videoAnalytics.videoId, videoId));
   }
 }
 
-export const storage = new MemStorage();
+export const storage = new PostgreSQLStorage();
